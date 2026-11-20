@@ -15,6 +15,7 @@
 #include "cursor_backend.h"
 #include "app_actions.h"
 #include "edge_detector.h"
+#include "overlay_mode.h"
 
 namespace fs = std::filesystem;
 
@@ -121,6 +122,7 @@ static double GetEscapeHoldProgress() {
 
 static void EnsureEscapeHoldHud() {
     if (g_escapeHoldHudWindow || !g_uiApp) return;
+    if (Overlay_GetMode() == OverlayMode::GnomeXWayland) return;
 
     GtkWindow* win = GTK_WINDOW(gtk_application_window_new(g_uiApp));
     g_escapeHoldHudWindow = GTK_WIDGET(win);
@@ -128,13 +130,15 @@ static void EnsureEscapeHoldHud() {
     gtk_window_set_resizable(win, FALSE);
     gtk_window_set_default_size(win, 320, 64);
 
-    gtk_layer_init_for_window(win);
-    gtk_layer_set_layer(win, GTK_LAYER_SHELL_LAYER_TOP);
-    gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_LEFT, 1);
-    gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_RIGHT, 1);
-    gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
-    gtk_layer_set_keyboard_mode(win, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
-    gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_BOTTOM, 20);
+    if (Overlay_GetMode() == OverlayMode::LayerShell) {
+        gtk_layer_init_for_window(win);
+        gtk_layer_set_layer(win, GTK_LAYER_SHELL_LAYER_TOP);
+        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_LEFT, 1);
+        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_RIGHT, 1);
+        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
+        gtk_layer_set_keyboard_mode(win, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_BOTTOM, 20);
+    }
 
     GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_halign(outer, GTK_ALIGN_CENTER);
@@ -1914,7 +1918,16 @@ void activate_control_panel(GtkApplication* app) {
 }
 
 // --- Overlay window ----------------------------------------------------------
-void setup_overlay_window(GtkApplication* app) {
+bool setup_overlay_window(GtkApplication* app, std::string& error) {
+    if (!Overlay_SelectMode(error)) return false;
+    const OverlayMode mode = Overlay_GetMode();
+    GdkDisplay* display = gdk_display_get_default();
+    GListModel* monitors = gdk_display_get_monitors(display);
+    const unsigned int monitorCount = g_list_model_get_n_items(monitors);
+    if (monitorCount == 0) {
+        error = "No active monitors are available for the overlay.";
+        return false;
+    }
     g_uiApp = app;
     std::vector<fs::path> assetCandidates;
     assetCandidates.push_back(fs::current_path() / ASSET_ROOT_NAME);
@@ -1941,14 +1954,17 @@ void setup_overlay_window(GtkApplication* app) {
 
     g_assets.Init();
 
-    // Multi-monitor detection
-    GdkDisplay* display = gdk_display_get_default();
-    GListModel* monitors = gdk_display_get_monitors(display);
-    
     int minX = 0, minY = 0, maxX = 0, maxY = 0;
     g_monitors.clear();
 
-    for (unsigned int i = 0; i < g_list_model_get_n_items(monitors); i++) {
+    GtkCssProvider* css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, mode == OverlayMode::GnomeXWayland
+        ? "window.goose-overlay { background: transparent; }"
+        : "window { background: transparent; }");
+    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css), 800);
+    g_object_unref(css);
+
+    for (unsigned int i = 0; i < monitorCount; i++) {
         GdkMonitor* monitor = (GdkMonitor*)g_list_model_get_item(monitors, i);
         GdkRectangle geom;
         gdk_monitor_get_geometry(monitor, &geom);
@@ -1969,14 +1985,20 @@ void setup_overlay_window(GtkApplication* app) {
 
         // Create overlay for this monitor
         GtkWindow* overlay = GTK_WINDOW(gtk_application_window_new(app));
-        gtk_layer_init_for_window(overlay);
-        gtk_layer_set_monitor(overlay, monitor);
-        gtk_layer_set_layer(overlay, GTK_LAYER_SHELL_LAYER_OVERLAY);
-        gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_TOP, 1);
-        gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
-        gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_LEFT, 1);
-        gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_RIGHT, 1);
-        gtk_layer_set_keyboard_mode(overlay, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        if (mode == OverlayMode::LayerShell) {
+            gtk_layer_init_for_window(overlay);
+            gtk_layer_set_monitor(overlay, monitor);
+            gtk_layer_set_layer(overlay, GTK_LAYER_SHELL_LAYER_OVERLAY);
+            gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_TOP, 1);
+            gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
+            gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_LEFT, 1);
+            gtk_layer_set_anchor(overlay, GTK_LAYER_SHELL_EDGE_RIGHT, 1);
+            gtk_layer_set_keyboard_mode(overlay, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        } else if (mode == OverlayMode::GnomeXWayland) {
+            gtk_window_set_decorated(overlay, FALSE);
+            gtk_window_set_default_size(overlay, geom.width, geom.height);
+            gtk_widget_add_css_class(GTK_WIDGET(overlay), "goose-overlay");
+        }
 
         GtkWidget* canvas = gtk_drawing_area_new();
         // Pass the MonitorInfo reference
@@ -1986,7 +2008,11 @@ void setup_overlay_window(GtkApplication* app) {
         monitorInfo.window = overlay;
         monitorInfo.canvas = canvas;
 
-        gtk_window_present(overlay);
+        if (mode == OverlayMode::GnomeXWayland) {
+            Overlay_ShowGnomeWindow(overlay, geom);
+        } else {
+            gtk_window_present(overlay);
+        }
     }
 
     if (!g_monitors.empty()) {
@@ -2004,9 +2030,5 @@ void setup_overlay_window(GtkApplication* app) {
         g_screenWidth = maxX;
         g_screenHeight = maxY;
     }
-    
-    // Global style for transparent windows
-    GtkCssProvider* css = gtk_css_provider_new();
-    gtk_css_provider_load_from_string(css, "window { background: transparent; }");
-    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css), 800);
+    return true;
 }

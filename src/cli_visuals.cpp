@@ -159,6 +159,7 @@ void PrintStatus(const std::string& response) {
               << "    mud " << OnOff(GetField(fields, "mud_enabled", "0"))
               << " @ " << GetField(fields, "mud_chance", "0") << "%"
               << "    audio " << OnOff(GetField(fields, "audio_enabled", "0"))
+              << "    overlay " << GetField(fields, "overlay", "unknown")
               << "    monitors " << OnOff(GetField(fields, "multi_monitor_enabled", "0"))
               << '\n';
 

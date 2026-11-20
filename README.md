@@ -53,6 +53,12 @@ CppGoose requires CMake 3.17 or newer, a C++17 compiler, Ninja, Git,
 `pkg-config`, GTK4, `gtk4-layer-shell`, SDL2, SDL2_mixer, GDK Pixbuf, Wayland
 client libraries, `wayland-protocols` with ext-image-copy-capture XML, X11, and XTest.
 
+Native Wayland overlays require compositor support for `wlr-layer-shell`.
+Installing `gtk4-layer-shell` does not add that protocol to GNOME. On GNOME
+Wayland with XWayland enabled, start the daemon with `GDK_BACKEND=x11 CppGoose spawn`.
+This mode does not support cursor chase or dragging other app windows.
+`CppGoose status` shows the active overlay mode.
+
 <details>
 <summary><b>Arch Linux</b></summary>
 
@@ -203,8 +209,6 @@ ignored.
   carry, the real window is parked on an inactive workspace and restored on
   completion or cancellation. An unnamed original workspace is temporarily named
   to keep it alive, then unnamed again.
-- Focus enforcement requires Hyprland; stock GNOME lacks layer-shell support.
-- Focus sends `Ctrl+W` to matched windows.
 - No project-level license; bundled media may have separate terms.
 
 ### Testing niri without replacing your desktop

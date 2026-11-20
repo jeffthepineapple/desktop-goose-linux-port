@@ -1,9 +1,12 @@
 #include <gtk/gtk.h>
 #include <glib-unix.h>
 #include <fcntl.h>
+#include <cerrno>
 #include <iostream>
+#include <poll.h>
 #include <signal.h>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unistd.h>
 #include "app_actions.h"
@@ -16,8 +19,25 @@
 #include "cosmetics.h"
 #include "config.h"
 #include "cursor_backend.h"
+#include "overlay_mode.h"
 
 static std::string g_initialGooseName;
+static std::string g_startupError;
+static int g_readyFd = -1;
+
+static void ReportStartup(std::string_view message) {
+    if (g_readyFd < 0) return;
+    message = message.substr(0, 1024);
+    while (write(g_readyFd, message.data(), message.size()) < 0 && errno == EINTR) {}
+    close(g_readyFd);
+    g_readyFd = -1;
+}
+
+static void FailStartup(GtkApplication* app, std::string_view error) {
+    g_startupError = error;
+    ReportStartup(error);
+    g_application_quit(G_APPLICATION(app));
+}
 
 static void on_activate(GtkApplication* app) {
     static bool initialized = false;
@@ -28,12 +48,18 @@ static void on_activate(GtkApplication* app) {
     Config_InitRegistry();
     Cosmetics_Initialize();
     g_geese.reserve(8);
-    setup_overlay_window(app);
-    g_backendManager.Init();
-
     std::string error;
-    if (!CommandSocket_StartServer(AppActions_HandleCommand, &error) && !error.empty()) {
-        std::cerr << error << std::endl;
+    if (!setup_overlay_window(app, error)) {
+        FailStartup(app, error);
+        return;
+    }
+    if (Overlay_GetMode() != OverlayMode::GnomeXWayland) {
+        g_backendManager.Init();
+    }
+
+    if (!CommandSocket_StartServer(AppActions_HandleCommand, &error)) {
+        FailStartup(app, error.empty() ? "Could not start the command socket." : error);
+        return;
     }
     if (!g_initialGooseName.empty()) {
         AppActions_SpawnGoose(g_initialGooseName);
@@ -41,6 +67,7 @@ static void on_activate(GtkApplication* app) {
         AppActions_EnsureInitialGoose();
     }
     initialized = true;
+    ReportStartup("ok");
 }
 
 static int HandleHelpCommand(const std::string& topic) {
@@ -62,17 +89,62 @@ static bool IsRunning() {
     return CommandSocket_Send({"status"}, &response, nullptr);
 }
 
+static int WaitForDaemonReady(int fd) {
+    constexpr int timeoutMs = 15000;
+    const gint64 deadline = g_get_monotonic_time() + timeoutMs * G_TIME_SPAN_MILLISECOND;
+    pollfd ready{fd, POLLIN, 0};
+    char message[1024];
+    ssize_t size = 0;
+    bool timedOut = false;
+    while (true) {
+        const gint64 remaining = deadline - g_get_monotonic_time();
+        if (remaining <= 0) {
+            timedOut = true;
+            break;
+        }
+        const int result = poll(&ready, 1, (remaining + 999) / 1000);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0) {
+            timedOut = result == 0;
+            break;
+        }
+        size = read(fd, message, sizeof(message));
+        if (size < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    if (size > 0) {
+        const std::string reply(message, static_cast<size_t>(size));
+        const bool started = reply == "ok";
+        Cli_PrintNotice(started, started ? "Desktop Goose started in the background" : reply);
+        return started ? 0 : 1;
+    }
+    Cli_PrintNotice(false, timedOut ? "Desktop Goose did not finish starting in time."
+        : "Desktop Goose exited during startup. Run 'CppGoose spawn --foreground' for details.");
+    return 1;
+}
+
 static int DaemonizeProcess() {
+    int readyPipe[2];
+    if (pipe2(readyPipe, O_CLOEXEC) < 0) {
+        Cli_PrintNotice(false, "Could not create the daemon startup pipe");
+        return 1;
+    }
+
     pid_t pid = fork();
     if (pid < 0) {
+        close(readyPipe[0]);
+        close(readyPipe[1]);
         Cli_PrintNotice(false, "Could not start the background process");
         return 1;
     }
 
     if (pid > 0) {
-        Cli_PrintNotice(true, "Desktop Goose started in the background");
-        return 0;
+        close(readyPipe[1]);
+        return WaitForDaemonReady(readyPipe[0]);
     }
+    close(readyPipe[0]);
+    g_readyFd = readyPipe[1];
 
     if (setsid() < 0) _exit(1);
     signal(SIGHUP, SIG_IGN); // suppress SIGHUP during second fork; overridden after exec
@@ -216,5 +288,9 @@ int main(int argc, char** argv) {
     int status = g_application_run(G_APPLICATION(app), runArgc, runArgv);
     CommandSocket_StopServer();
     g_object_unref(app);
+    if (!g_startupError.empty()) {
+        Cli_PrintNotice(false, g_startupError);
+        return 1;
+    }
     return status;
 }

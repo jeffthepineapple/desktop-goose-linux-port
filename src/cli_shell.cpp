@@ -114,7 +114,7 @@ std::vector<std::string> SettingKeys() {
         if (eq == std::string::npos) continue;
         const std::string key = line.substr(0, eq);
         static const char* kNonSettings[] = {
-            "running", "goose_count", "config_path", "asset_root", "meme_count",
+            "running", "overlay", "goose_count", "config_path", "asset_root", "meme_count",
             "note_count", "frozen", "rule_count",
         };
         bool skip = key.rfind("goose.", 0) == 0 || key.rfind("ram_", 0) == 0;

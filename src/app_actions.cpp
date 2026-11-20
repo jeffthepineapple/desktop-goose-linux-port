@@ -12,6 +12,7 @@
 #include "config.h"
 #include "cosmetics.h"
 #include "world.h"
+#include "overlay_mode.h"
 
 static GtkApplication* g_appActionsApp = nullptr;
 
@@ -523,6 +524,7 @@ static std::string HandleRulesCommand(const std::vector<std::string>& args) {
 std::string AppActions_GetStatus() {
     std::ostringstream out;
     out << "running=1\n";
+    out << "overlay=" << Overlay_ModeName() << "\n";
     out << "goose_count=" << g_geese.size() << "\n";
     out << "config_path=" << Config_GetPath() << "\n";
     out << "asset_root=" << ASSET_ROOT.string() << "\n";
